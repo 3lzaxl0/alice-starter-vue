@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import archiver from "archiver";
+import { ZipArchive } from "archiver";
 import { fileURLToPath } from "url";
 import { loadEnv } from "vite";
 
@@ -39,7 +39,7 @@ async function run() {
   console.log(`📦 Empacando la aplicación en ${config.warName}...`);
 
   const output = fs.createWriteStream(warFilePath);
-  const archive = archiver("zip", {
+  const archive = new ZipArchive({
     zlib: { level: 6 },
   });
 
