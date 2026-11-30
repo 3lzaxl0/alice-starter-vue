@@ -1,6 +1,6 @@
 /**
  * Role-based permission map.
- * Defines what routes and actions each domainCode has access to.
+ * Defines what routes and actions each domainCode / authority has access to.
  */
 
 export interface RoutePermission {
@@ -20,57 +20,15 @@ export interface RolePermissions {
 }
 
 /**
- * Central permission registry keyed by domainCode.
- * To add a new role, just add a new entry here.
+ * Central permission registry keyed by domainCode (or authority).
+ * Add your application roles and allowed routes here.
+ *
+ * Example:
+ * export const ROLE_PERMISSIONS: Record<string, RolePermissions> = {
+ *   ADMIN: {
+ *     label: 'Administrador',
+ *     routes: [{ path: '/registros' }],
+ *   },
+ * }
  */
-export const ROLE_PERMISSIONS: Record<string, RolePermissions> = {
-  OPE_AMI: {
-    label: 'Operador de Almacén',
-    routes: [
-      { path: '/bidones/maestro', canActions: false },
-      { path: '/lotes/maestro', canActions: false },
-      { path: '/lotes/recepcion' },
-      { path: '/solicitud/despacho' },
-      { path: '/bidones/stock' },
-    ],
-  },
-  OPE_PA: {
-    label: 'Operador de Planta de Agua',
-    routes: [
-      { path: '/bidones/maestro' },
-      { path: '/bidones/llenado' },
-      { path: '/bidones/retorno' },
-      { path: '/lotes/maestro' },
-    ],
-  },
-  OPE_ELABORACION: {
-    label: 'Operador de Elaboración',
-    routes: [
-      { path: '/bidones/maestro', canActions: false },
-      { path: '/lotes/maestro' },
-      { path: '/lotes/aprobacion' },
-      { path: '/bidones/stock' },
-    ],
-  },
-  OPE_SST: {
-    label: 'Operador SST',
-    routes: [
-      { path: '/bidones/maestro', canActions: false },
-      { path: '/lotes/maestro', canActions: false },
-      { path: '/solicitud/maestro' },
-      { path: '/solicitud/solicitud' },
-      { path: '/solicitud/aprobacion' },
-      { path: '/bidones/limites' },
-      { path: '/bidones/stock' },
-    ],
-  },
-  USER: {
-    label: 'Usuario',
-    routes: [
-      { path: '/bidones/maestro', canActions: false, filterByCencos: true },
-      { path: '/solicitud/maestro', filterByCencos: true },
-      { path: '/solicitud/solicitud' },
-      { path: '/bidones/stock' },
-    ],
-  },
-}
+export const ROLE_PERMISSIONS: Record<string, RolePermissions> = {}

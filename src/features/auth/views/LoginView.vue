@@ -1,29 +1,32 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth.store'
-import { AliceCard } from '@shared/alice-ui'
+import { APP_CONFIG } from '@core/config/app.config'
+import { AliceCard, AliceFlex, AliceText } from '@shared/alice-ui'
 import LoginForm from '../components/LoginForm.vue'
 import bgImage from '@/assets/background.webp'
 
+const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
-const loading = ref(false)
+
+onMounted(() => {
+  authStore.clearError()
+})
 
 async function handleSubmit({ user, pass }: { user: string; pass: string }) {
-  if (loading.value) return
-  loading.value = true
+  if (authStore.loading) return
 
-  try {
-    const success = await authStore.login({ username: user, password: pass })
-    if (success) {
-      router.replace('/')
-    }
-  } catch (err) {
-    console.error(err)
-    alert('Credenciales inválidas')
-  } finally {
-    loading.value = false
+  const result = await authStore.login({ username: user, password: pass })
+  if (result === 'needs-role') {
+    await router.replace({ name: 'RoleSelector', query: route.query })
+    return
+  }
+
+  if (result === 'authorized') {
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+    await router.replace(redirect)
   }
 }
 </script>
@@ -45,21 +48,21 @@ async function handleSubmit({ user, pass }: { user: string; pass: string }) {
     <div class="relative z-10 w-full max-w-sm px-4">
       <AliceCard radius="3xl" shadow="2xl" align-title="center">
         <template #header>
-          <div class="w-full flex justify-center py-2">
-            <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">Portal Agua</h1>
-          </div>
+          <AliceFlex justify="center" expanded>
+            <AliceText variant="h2" weight="bold" align="center">
+              {{ APP_CONFIG.APP_TITLE }}
+            </AliceText>
+          </AliceFlex>
         </template>
 
-        <!-- Form -->
-        <LoginForm :loading="loading" @submit="handleSubmit" />
+        <LoginForm :loading="authStore.loading" :error="authStore.error" @submit="handleSubmit" />
 
-        <!-- Footer -->
         <template #footer>
-          <div class="w-full flex justify-center py-2">
-            <p class="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-widest text-center">
+          <AliceFlex justify="center" expanded>
+            <AliceText variant="caption" color="muted" align="center">
               AGROINDUSTRIAL PARAMONGA S.A.
-            </p>
-          </div>
+            </AliceText>
+          </AliceFlex>
         </template>
       </AliceCard>
     </div>
@@ -67,7 +70,6 @@ async function handleSubmit({ user, pass }: { user: string; pass: string }) {
 </template>
 
 <style scoped>
-/* Transición suave para el fondo */
 .bg-cover {
   animation: slow-zoom 10s infinite alternate ease-in-out;
 }

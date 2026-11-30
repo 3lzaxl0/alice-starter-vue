@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { User, Key, LogIn } from 'lucide-vue-next'
-import { AliceButton, AliceInput } from '@shared/alice-ui'
+import { AliceButton, AliceFlex, AliceInput, AliceNote } from '@shared/alice-ui'
 
 const props = defineProps<{
   loading?: boolean
+  error?: string
 }>()
 
 const emit = defineEmits<{
@@ -15,45 +16,48 @@ const user = ref('')
 const pass = ref('')
 
 function submit() {
-  if (!user.value || !pass.value || props.loading) return
-  emit('submit', { user: user.value, pass: pass.value })
+  if (!user.value.trim() || !pass.value || props.loading) return
+  emit('submit', { user: user.value.trim(), pass: pass.value })
 }
 </script>
 
 <template>
-  <form @submit.prevent="submit" class="flex flex-col gap-2 w-full">
-    <!-- Usuario -->
-    <AliceInput
-      id="user"
-      v-model="user"
-      label="Usuario o email"
-      placeholder="0199999999"
-      :icon="User"
-      required
-      autocomplete="username"
-    />
+  <form @submit.prevent="submit">
+    <AliceFlex direction="col" gap="md" expanded>
+      <AliceInput
+        id="user"
+        v-model="user"
+        label="Usuario o documento"
+        placeholder="12345678"
+        :icon="User"
+        required
+        autocomplete="username"
+      />
 
-    <!-- Password -->
-    <AliceInput
-      id="pass"
-      v-model="pass"
-      label="Contraseña"
-      type="password"
-      placeholder="••••••••"
-      :icon="Key"
-      required
-      autocomplete="current-password"
-    />
+      <AliceInput
+        id="pass"
+        v-model="pass"
+        label="Contraseña"
+        type="password"
+        placeholder="••••••••"
+        :icon="Key"
+        required
+        autocomplete="current-password"
+      />
 
-    <!-- Acciones -->
-    <AliceButton
-      type="submit"
-      :loading="loading"
-      :icon="LogIn"
-      variant="primary"
-      class="mt-4 w-full"
-    >
-      {{ loading ? 'Ingresando...' : 'Iniciar sesión' }}
-    </AliceButton>
+      <AliceNote v-if="error" variant="danger" :show-quotes="false">
+        {{ error }}
+      </AliceNote>
+
+      <AliceButton
+        type="submit"
+        :loading="loading"
+        :disabled="loading || !user.trim() || !pass"
+        :icon="LogIn"
+        expanded
+      >
+        {{ loading ? 'Verificando...' : 'Iniciar sesión' }}
+      </AliceButton>
+    </AliceFlex>
   </form>
 </template>

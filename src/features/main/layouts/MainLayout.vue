@@ -5,6 +5,7 @@ import { AliceSidebarItem, AliceSidebarGroup, AliceDashboardLayout } from '@shar
 import { NAVIGATION_ITEMS, NAVIGATION_GROUPS } from '@features/main/constants/navigation'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@features/auth/stores/auth.store'
+import { APP_CONFIG } from '@core/config/app.config'
 
 const navigationPersistence = ref(true)
 
@@ -14,9 +15,10 @@ const authStore = useAuthStore()
 
 // --- User Info for Sidebar ---
 const userName = computed(() => {
-  if (!authStore.user?.nombre) return ''
+  const rawName = authStore.user?.name || authStore.user?.nombre
+  if (!rawName) return ''
   // Capitalize first letter of each word for cleaner display
-  return authStore.user.nombre
+  return rawName
     .toLowerCase()
     .split(' ')
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
@@ -26,7 +28,7 @@ const userName = computed(() => {
 const userRolesForSidebar = computed(() => {
   return authStore.roles.map((r) => ({
     domainCode: r.domainCode,
-    roleName: r.roleName,
+    roleName: r.roleDescription || r.roleName,
   }))
 })
 
@@ -43,21 +45,23 @@ const currentPageInfo = computed(() => {
   return NAVIGATION_ITEMS.find((item) => route.path.startsWith(item.to))
 })
 
-function handleLogout() {
-  authStore.logout()
-  router.push({ name: 'Login' })
+async function handleLogout() {
+  await authStore.logout()
+  await router.push({ name: 'Login' })
 }
 
-function handleSwitchRole(domainCode: string) {
-  authStore.setActiveRole(domainCode)
-  // Navigate to home when switching roles to avoid landing on a restricted page
-  router.push('/')
+async function handleSwitchRole(domainCode: string) {
+  const switched = await authStore.switchRole(domainCode)
+  if (switched) {
+    // Navigate to home when switching roles to avoid landing on a restricted page
+    await router.push('/')
+  }
 }
 </script>
 
 <template>
   <AliceDashboardLayout
-    title="Portal Agua"
+    :sidebar-title="APP_CONFIG.APP_TITLE"
     :user-name="userName"
     :user-roles="userRolesForSidebar"
     :active-role-code="authStore.activeRoleDomainCode"
@@ -65,9 +69,14 @@ function handleSwitchRole(domainCode: string) {
     :header-description="currentPageInfo?.description"
     :header-icon="currentPageInfo?.icon"
     :persistence="navigationPersistence"
+    :scrollable="currentPageInfo?.scrollable ?? false"
     @logout="handleLogout"
     @switch-role="handleSwitchRole"
   >
+    <template #header-actions>
+      <div id="layout-header-actions" class="flex items-center gap-2"></div>
+    </template>
+
     <template #sidebar>
       <AliceSidebarItem label="Inicio" to="/" :icon="Home" :active="$route.path === '/'" />
 

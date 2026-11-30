@@ -1,292 +1,365 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { jwtDecode } from 'jwt-decode'
 import type { LoginCredentials } from '../domain/models/credentials.model'
-import type { User, AppRole } from '../domain/models/user.model'
-import type { BsTrabajador } from '../domain/models/worker.model'
+import type { AppRole, AuthSession, PendingLogin, User } from '../domain/models/user.model'
 import { LoginUseCase } from '../domain/usecases/login.usecase'
+import { ActivateRoleUseCase } from '../domain/usecases/activate-role.usecase'
 import { LogoutUseCase } from '../domain/usecases/logout.usecase'
-import { AuthRepositoryImpl } from '../data/repositories/auth.repository.impl'
-import { AuthWorkerService } from '../services/auth-worker.service'
-import { AuthRoleService } from '../services/auth-role.service'
+import { AuthRepositoryImpl, buildUserFromToken } from '../data/repositories/auth.repository.impl'
+import { mapIdpErrorMessage } from '../domain/errors/idp-error.mapper'
+import {
+  authTokenVersion,
+  clearAuthToken,
+  readAuthToken,
+  readCachedRoles,
+  readRefreshToken,
+  readSkinnyRefreshToken,
+  writeAuthToken,
+  writeCachedRoles,
+  writeRefreshToken,
+  writeSkinnyRefreshToken,
+} from '../services/token.storage'
+import { isTokenValid } from '../services/claims.service'
+import {
+  executeFatRefresh,
+  executeSkinnyRefresh,
+  resetRefreshState,
+} from '@core/infrastructure/http/idp.client'
 import { APP_CONFIG } from '@core/config/app.config'
 import { ROLE_PERMISSIONS } from '@features/main/constants/role-permissions'
 import type { RoutePermission } from '@features/main/constants/role-permissions'
+
+export type LoginActionResult = 'authorized' | 'needs-role' | 'no-roles' | null
 
 export const useAuthStore = defineStore('auth', () => {
   // --- DEPENDENCIES ---
   const authRepository = new AuthRepositoryImpl()
   const loginUseCase = new LoginUseCase(authRepository)
+  const activateRoleUseCase = new ActivateRoleUseCase(authRepository)
   const logoutUseCase = new LogoutUseCase(authRepository)
-  const workerService = new AuthWorkerService()
-  const authRoleService = new AuthRoleService()
 
-  // --- LOCAL STORAGE KEYS (namespaced per app to avoid cross-app collisions) ---
-  const NS = APP_CONFIG.APP_CODE
-  const KEYS = {
-    token: 'authToken',
-    roles: `${NS}:authRoles`,
-    activeRole: `${NS}:authActiveRole`,
-    worker: `${NS}:authWorker`,
-  } as const
+  // --- STATE (in-memory only, never localStorage for tokens [M13]) ---
+  const user = ref<User | null>(null)
+  const roles = ref<AppRole[]>([])
+  const activeRole = ref<AppRole | null>(null)
+  const pendingLogin = ref<PendingLogin | null>(null)
+  const skinnyToken = ref<string | null>(null)
+  const trackingId = ref<number | undefined>(undefined)
+  const loading = ref(false)
+  const error = ref('')
+  const isInitialized = ref(false)
 
-  // --- LOCAL STORAGE HELPERS ---
-  const getStoredWorker = (): BsTrabajador | null => {
-    const stored = localStorage.getItem(KEYS.worker)
-    return stored ? JSON.parse(stored) : null
-  }
+  // --- GETTERS ---
+  const token = computed<string | null>(() => {
+    void authTokenVersion.value
+    return readAuthToken()
+  })
 
-  const getStoredRoles = (): AppRole[] => {
-    const stored = localStorage.getItem(KEYS.roles)
-    return stored ? JSON.parse(stored) : []
-  }
+  const isAuthenticated = computed(() => {
+    void authTokenVersion.value
+    const currentToken = readAuthToken()
+    return isTokenValid(currentToken, 30)
+  })
 
-  const getStoredActiveRole = (): string | null => {
-    return localStorage.getItem(KEYS.activeRole)
-  }
+  const tokenExpiresAt = computed(() =>
+    user.value?.exp ? new Date(user.value.exp * 1000) : null,
+  )
 
-  // --- STATE (ref) ---
-  const token = ref<string | null>(localStorage.getItem(KEYS.token) || null)
-  const user = ref<User | null>(token.value ? jwtDecode<User>(token.value) : null)
-  const worker = ref<BsTrabajador | null>(getStoredWorker())
-  const roles = ref<AppRole[]>(getStoredRoles())
-  const activeRoleDomainCode = ref<string | null>(getStoredActiveRole())
-  const isInitialSyncing = ref(false)
-
-  // --- GETTERS (computed) ---
-  const isAuthenticated = computed(() => !!token.value)
-  const tokenExpiresAt = computed(() => (user.value ? new Date(user.value.exp * 1000) : null))
   const roleIds = computed(() => roles.value.map((r) => r.roleId))
 
-  /** The currently active AppRole object */
-  const activeRole = computed(() => {
-    if (!activeRoleDomainCode.value) return null
-    return roles.value.find((r) => r.domainCode === activeRoleDomainCode.value) ?? null
-  })
+  const pendingRoles = computed<AppRole[]>(() => pendingLogin.value?.roles ?? [])
+  const hasPendingLogin = computed(() => pendingLogin.value !== null)
 
-  /** Permissions for the currently active role */
+  const activeRoleDomainCode = computed<string | null>(
+    () => activeRole.value?.domainCode ?? user.value?.domainCode ?? user.value?.authority ?? null,
+  )
+
+  const authority = computed<string | undefined>(
+    () => activeRole.value?.authority ?? user.value?.authority,
+  )
+
   const activePermissions = computed<RoutePermission[]>(() => {
-    if (!activeRoleDomainCode.value) return []
-    const perms = ROLE_PERMISSIONS[activeRoleDomainCode.value]
-    return perms?.routes ?? []
+    const code = activeRoleDomainCode.value
+    if (!code) return []
+    return ROLE_PERMISSIONS[code]?.routes ?? []
   })
 
-  /** Allowed route paths for the active role */
   const allowedPaths = computed(() => activePermissions.value.map((r) => r.path))
 
-  // --- ROLE UTILITIES ---
-
-  /**
-   * Returns true if the user has the given roleId.
-   */
-  function hasRole(roleId: number): boolean {
-    return roleIds.value.includes(roleId)
+  // --- INTERNAL HELPERS ---
+  function cleanupLegacyStorage() {
+    if (typeof localStorage === 'undefined') return
+    const ns = APP_CONFIG.APP_CODE
+    localStorage.removeItem('authToken')
+    localStorage.removeItem(`${ns}:authRoles`)
+    localStorage.removeItem(`${ns}:authActiveRole`)
+    localStorage.removeItem(`${ns}:authWorker`)
   }
 
-  /**
-   * Returns true if the user has at least one of the given roleIds.
-   */
-  function hasAnyRole(ids: number[]): boolean {
-    return ids.some((id) => roleIds.value.includes(id))
+  function clearLocalSession() {
+    clearAuthToken()
+    user.value = null
+    roles.value = []
+    activeRole.value = null
+    pendingLogin.value = null
+    skinnyToken.value = null
+    trackingId.value = undefined
   }
 
-  /**
-   * Sets the active role by domainCode and persists it.
-   */
-  function setActiveRole(domainCode: string) {
-    const role = roles.value.find((r) => r.domainCode === domainCode)
-    if (role) {
-      activeRoleDomainCode.value = domainCode
-      localStorage.setItem(KEYS.activeRole, domainCode)
+  function applySession(session: AuthSession) {
+    writeAuthToken(session.token)
+    if (session.refreshToken) {
+      writeRefreshToken(session.refreshToken, session.refreshExpiresIn)
     }
+    if (session.skinnyRefreshToken) {
+      writeSkinnyRefreshToken(session.skinnyRefreshToken, session.skinnyRefreshExpiresIn)
+    }
+    writeCachedRoles(session.roles, session.refreshExpiresIn ?? session.skinnyRefreshExpiresIn)
+
+    user.value = session.profile
+    roles.value = session.roles
+    activeRole.value = session.activeRole
+    skinnyToken.value = session.skinnyToken ?? null
+    trackingId.value = session.trackingId
+    pendingLogin.value = null
+    error.value = ''
   }
 
-  /**
-   * Returns true if the active role can access the given route path.
-   */
+  function hydrateFromToken(fatToken: string) {
+    const profile = buildUserFromToken(fatToken)
+    user.value = profile
+
+    const cachedRoles = readCachedRoles()
+    const matchedRole =
+      cachedRoles.find((r) => profile.roleId && r.roleId === profile.roleId) ??
+      cachedRoles.find((r) => profile.authority && r.authority === profile.authority) ??
+      null
+
+    const reconstructedRole: AppRole = matchedRole ?? {
+      roleId: profile.roleId ?? 0,
+      roleName: profile.authority || 'Rol activo',
+      roleDescription: profile.authority || 'Rol activo',
+      authority: profile.authority,
+      domainCode: profile.domainCode || profile.authority || String(profile.roleId ?? ''),
+    }
+
+    activeRole.value = reconstructedRole
+    roles.value = cachedRoles.length > 0 ? cachedRoles : [reconstructedRole]
+  }
+
+  // --- ROLE & ROUTE UTILITIES ---
+  function hasRole(roleId: number): boolean {
+    return roleIds.value.includes(roleId) || user.value?.roleId === roleId
+  }
+
+  function hasAnyRole(ids: number[]): boolean {
+    return ids.some((id) => hasRole(id))
+  }
+
   function canAccessRoute(path: string): boolean {
-    // Welcome/Home is always accessible
-    if (path === '/' || path === '') return true
+    if (path === '/' || path === '') {
+      return true
+    }
     return allowedPaths.value.some((allowed) => path.startsWith(allowed))
   }
 
-  /**
-   * Returns true if the active role can perform actions (create, status changes, etc.) for the given path.
-   * Defaults to true if `canActions` is not explicitly set to false.
-   */
   function canActIn(path: string): boolean {
     const perm = activePermissions.value.find((r) => path.startsWith(r.path))
     if (!perm) return false
     return perm.canActions !== false
   }
 
-  /**
-   * Returns true if the active role should auto-filter by cencos for the given path.
-   */
   function shouldFilterByCencos(path: string): boolean {
     const perm = activePermissions.value.find((r) => path.startsWith(r.path))
     if (!perm) return false
     return perm.filterByCencos === true
   }
 
-  // --- ACTIONS (function) ---
-  async function login(credentials: Omit<LoginCredentials, 'appCode' | 'platform'>) {
-    try {
-      const fullCredentials: LoginCredentials = {
-        ...credentials,
-        appCode: APP_CONFIG.APP_CODE,
-        platform: APP_CONFIG.PLATFORM,
+  // --- ACTIONS ---
+
+  /**
+   * Startup session bootstrap (equivalent to StandaloneSessionManager.initialize):
+   * After a page reload (F5), the in-memory token is gone. If the SameSite=Strict
+   * refresh cookie is present, silently requests a new fat token via /auth/login_by_role/refresh.
+   */
+  async function initializeSession(): Promise<boolean> {
+    cleanupLegacyStorage()
+
+    let currentToken = readAuthToken()
+    if (!currentToken && readRefreshToken()) {
+      try {
+        currentToken = (await executeFatRefresh()).token
+      } catch {
+        clearLocalSession()
+        isInitialized.value = true
+        return false
       }
+    }
 
-      const result = await loginUseCase.execute(fullCredentials)
-
-      // Update basic auth state
-      token.value = result.token
-      user.value = result.user
-      roles.value = result.roles
-
-      // Persist auth data
-      localStorage.setItem(KEYS.token, result.token)
-      localStorage.setItem(KEYS.roles, JSON.stringify(result.roles))
-
-      // Pre-select the first role
-      if (result.roles.length > 0 && result.roles[0]) {
-        setActiveRole(result.roles[0].domainCode)
-      }
-
-      // Fetch worker data based on DNI
-      if (user.value?.nroDoc) {
-        await refreshWorkerData(user.value.nroDoc)
-      }
-
+    if (currentToken && isTokenValid(currentToken, 30)) {
+      hydrateFromToken(currentToken)
+      isInitialized.value = true
       return true
-    } catch (error) {
-      throw error
     }
-  }
 
-  async function refreshWorkerData(dni: string) {
-    try {
-      const fetchWorker = await workerService.getWorkerByDni(dni)
-      if (fetchWorker) {
-        worker.value = fetchWorker
-        localStorage.setItem(KEYS.worker, JSON.stringify(fetchWorker))
-        return true
-      }
-    } catch (error) {
-      console.error('AuthStore: Failed to fetch worker details:', error)
-    }
+    clearLocalSession()
+    isInitialized.value = true
     return false
   }
 
-  async function refreshUserRoles() {
-    if (!user.value?.sub) return false
-    try {
-      const fetchedRoles = await authRoleService.getAppRolesByUser(
-        user.value.sub,
-        APP_CONFIG.APP_CODE,
-      )
-      if (fetchedRoles && fetchedRoles.length > 0) {
-        roles.value = fetchedRoles
-        localStorage.setItem(KEYS.roles, JSON.stringify(fetchedRoles))
+  async function login(credentials: LoginCredentials): Promise<LoginActionResult> {
+    loading.value = true
+    error.value = ''
 
-        // Pre-select the first role if none is active
-        if (!activeRoleDomainCode.value || !activeRole.value) {
-          const firstRoleContext = fetchedRoles[0]?.domainCode
-          if (firstRoleContext) {
-            setActiveRole(firstRoleContext)
-          }
-        }
-        return true
+    try {
+      const outcome = await loginUseCase.execute(credentials)
+
+      if (outcome.kind === 'no-roles') {
+        error.value = 'Tu cuenta no tiene roles asignados para esta aplicación.'
+        clearLocalSession()
+        return 'no-roles'
       }
-    } catch (error) {
-      console.error('AuthStore: Failed to fetch roles:', error)
+
+      if (outcome.kind === 'needs-role') {
+        pendingLogin.value = outcome.pending
+        return 'needs-role'
+      }
+
+      applySession(outcome.session)
+      return 'authorized'
+    } catch (err) {
+      error.value = mapIdpErrorMessage(err)
+      clearLocalSession()
+      return null
+    } finally {
+      loading.value = false
     }
-    return false
   }
 
-  async function fetchRolesIfMissing() {
-    if (token.value && roles.value.length === 0) {
-      await refreshUserRoles()
+  async function activateRole(roleId: number): Promise<boolean> {
+    if (!pendingLogin.value) return false
+    loading.value = true
+    error.value = ''
+
+    try {
+      const session = await activateRoleUseCase.execute({
+        pending: pendingLogin.value,
+        roleId,
+      })
+      applySession(session)
+      return true
+    } catch (err) {
+      error.value = mapIdpErrorMessage(err)
+      return false
+    } finally {
+      loading.value = false
     }
   }
 
   /**
-   * Validates if the current worker data matches the JWT token.
-   * If not, it clears local state and re-fetches everything to stay in sync.
+   * Switches to another role in-session by exchanging the skinny token for a new fat token.
+   * After a page reload (F5), silently renews the skinny token via /auth/refresh first ([M8]).
    */
-  async function validateAndSyncSession() {
-    if (!token.value || !user.value) return
+  async function switchRole(domainCodeOrRoleId: string | number): Promise<boolean> {
+    const target = roles.value.find(
+      (r) => r.domainCode === domainCodeOrRoleId || r.roleId === Number(domainCodeOrRoleId),
+    )
+    if (!target) return false
 
-    const tokenDni = user.value.nroDoc
-    const storedDni = worker.value?.nroDoc
-
-    const isMismatch = storedDni && tokenDni !== storedDni
-    const missingWorker = !worker.value
-    const missingRoles = roles.value.length === 0
-
-    if (isMismatch || missingWorker || missingRoles) {
-      console.warn('AuthStore: Session discrepancy detected. Synchronizing...')
-      isInitialSyncing.value = true
-
-      try {
-        if (isMismatch) {
-          // Clear obsolete local data but keep the token
-          worker.value = null
-          roles.value = []
-          activeRoleDomainCode.value = null
-          localStorage.removeItem(KEYS.worker)
-          localStorage.removeItem(KEYS.roles)
-          localStorage.removeItem(KEYS.activeRole)
-        }
-
-        // Re-fetch all necessary data
-        await Promise.all([refreshWorkerData(tokenDni), refreshUserRoles()])
-      } finally {
-        isInitialSyncing.value = false
+    loading.value = true
+    error.value = ''
+    try {
+      let currentSkinny = skinnyToken.value
+      if (!isTokenValid(currentSkinny, 30)) {
+        if (!readSkinnyRefreshToken()) return false
+        currentSkinny = (await executeSkinnyRefresh()).token
+        skinnyToken.value = currentSkinny
       }
+
+      if (!currentSkinny) return false
+
+      const session = await activateRoleUseCase.execute({
+        pending: {
+          skinnyToken: currentSkinny,
+          trackingId: trackingId.value,
+          roles: roles.value,
+        },
+        roleId: target.roleId,
+      })
+      applySession(session)
+      return true
+    } catch (err) {
+      error.value = mapIdpErrorMessage(err)
+      return false
+    } finally {
+      loading.value = false
     }
   }
 
-  function logout() {
-    logoutUseCase.execute()
-    token.value = null
-    user.value = null
-    worker.value = null
-    roles.value = []
-    activeRoleDomainCode.value = null
-    localStorage.removeItem(KEYS.worker)
-    localStorage.removeItem(KEYS.roles)
-    localStorage.removeItem(KEYS.activeRole)
+  function clearError() {
+    error.value = ''
   }
 
-  // Call validateAndSyncSession on store load to ensure data consistency
-  validateAndSyncSession()
+  function cancelPendingLogin() {
+    pendingLogin.value = null
+    error.value = ''
+  }
+
+  function handleForceLogout() {
+    resetRefreshState()
+    clearLocalSession()
+  }
+
+  async function logout(): Promise<void> {
+    const currentTrackingId = trackingId.value
+    const currentRefreshToken = readRefreshToken()
+    const currentSkinnyRefreshToken = readSkinnyRefreshToken()
+
+    resetRefreshState()
+    clearLocalSession()
+    cleanupLegacyStorage()
+
+    await logoutUseCase.execute({
+      trackingId: currentTrackingId,
+      refreshToken: currentRefreshToken,
+    })
+
+    if (currentSkinnyRefreshToken && currentSkinnyRefreshToken !== currentRefreshToken) {
+      await logoutUseCase.execute({
+        refreshToken: currentSkinnyRefreshToken,
+      })
+    }
+  }
 
   return {
     token,
     user,
-    worker,
     roles,
     roleIds,
     activeRole,
     activeRoleDomainCode,
+    authority,
     activePermissions,
     allowedPaths,
     isAuthenticated,
     tokenExpiresAt,
+    pendingRoles,
+    hasPendingLogin,
+    loading,
+    error,
+    isInitialized,
+    initializeSession,
     login,
-    fetchRolesIfMissing,
+    activateRole,
+    switchRole,
+    clearError,
+    cancelPendingLogin,
+    handleForceLogout,
     logout,
     hasRole,
     hasAnyRole,
-    setActiveRole,
     canAccessRoute,
     canActIn,
     shouldFilterByCencos,
-    refreshWorkerData,
-    refreshUserRoles,
-    validateAndSyncSession,
-    isInitialSyncing,
   }
 })

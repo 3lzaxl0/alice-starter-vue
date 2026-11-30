@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { watch, onMounted } from 'vue'
+import { onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { AliceUnauthorized } from '@shared/alice-ui'
 import { useAuthStore } from '../stores/auth.store'
@@ -8,31 +8,19 @@ import bgImage from '@/assets/background.webp'
 const router = useRouter()
 const authStore = useAuthStore()
 
-// Watch for roles to redirect automatically if they appear later (async sync)
-watch(
-  () => authStore.roles,
-  (newRoles) => {
-    if (newRoles.length > 0) {
-      router.push('/')
-    }
-  },
-  { deep: true },
-)
-
-// Also check on mount just in case they loaded exactly when arriving
 onMounted(() => {
-  if (authStore.roles.length > 0 && !authStore.isInitialSyncing) {
-    router.push('/')
+  if (authStore.activeRole) {
+    void router.push('/')
   }
 })
 
-function handleLogout() {
-  authStore.logout()
-  router.push('/login')
+async function handleLogout() {
+  await authStore.logout()
+  await router.push({ name: 'Login' })
 }
 
 function handleGoHome() {
-  router.push('/')
+  void router.push('/')
 }
 </script>
 
@@ -51,13 +39,8 @@ function handleGoHome() {
 
     <!-- Content -->
     <div class="relative z-10 w-full max-w-2xl px-4">
-      <div v-if="authStore.isInitialSyncing" class="flex flex-col items-center justify-center text-white space-y-4">
-        <div class="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
-        <p class="text-lg font-medium animate-pulse">Verificando credenciales...</p>
-      </div>
       <AliceUnauthorized
-        v-else
-        :show-home="authStore.roles.length > 0"
+        :show-home="Boolean(authStore.activeRole)"
         @logout="handleLogout"
         @go-home="handleGoHome"
       />

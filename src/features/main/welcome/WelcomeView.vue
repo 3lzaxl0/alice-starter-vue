@@ -1,22 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed } from 'vue'
 import { useAuthStore } from '@features/auth/stores/auth.store'
 import { AliceWelcome } from '@shared/alice-ui'
 import { NAVIGATION_ITEMS } from '@features/main/constants/navigation'
 
 const authStore = useAuthStore()
 
-// Extract first name for a friendlier welcome (e.g., "ALBERTO" from "AGUIRRE ALEJO ALBERTO ALEXANDER")
+// Extract first name for a friendlier welcome
 const firstName = computed(() => {
-  const name = (authStore.user?.nombre as string) || 'Usuario'
-  return name.split(' ')[2] || 'Usuario'
+  const name = authStore.user?.name || authStore.user?.nombre || 'Usuario'
+  const parts = name.trim().split(/\s+/)
+  return parts[2] || parts[0] || 'Usuario'
 })
 
 const items = computed(() => NAVIGATION_ITEMS.filter((item) => authStore.canAccessRoute(item.to)))
-
-onMounted(async () => {
-  await authStore.fetchRolesIfMissing()
-})
 </script>
 
 <template>

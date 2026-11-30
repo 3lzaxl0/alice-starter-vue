@@ -1,41 +1,82 @@
 /**
- * Represents the authenticated user (decoded from JWT).
+ * Authenticated user profile decoded from the IdP fat token (or skinny token fallback).
+ *
+ * Fat token claims ([M2.2]):
+ *   sub, name, department, language, companyCode, appCode, appId,
+ *   roleId, authority, domainCode, isKiosk, iat, exp
  */
 export interface User {
-  nroDoc: string
-  companyName: string
-  nombre: string
-  codUser: string
-  codTrabajador: string
-  email: string
-  celular: string
-  tipoDoc: string
-  originCode: string
   sub: string
-  type: string
-  flagEstado: string
-  flagCambio: string
-  wsActive: boolean
-  timeout: number
-  fechUcc: number
-  ultimoAcceso: number
-  fecRegistro: number
-  iat: number
-  exp: number
+  name: string
+  /** Alias kept for compatibility with views reading `nombre` */
+  nombre?: string
+  department?: string
+  language?: string
+  companyCode?: string
+  appCode?: string
+  appId?: number
+  roleId?: number
+  authority?: string
+  domainCode?: string | null
+  isKiosk?: boolean
+  /** Legacy / skinny-token optional fields */
+  nroDoc?: string
+  tipoDoc?: string
+  codUser?: string
+  flagCambio?: string
+  iat?: number
+  exp?: number
+  [key: string]: unknown
 }
 
 /**
- * Represents a role associated with the user for the current app.
- * Matches the backend loginv4 response.
+ * Represents a role returned by the IdP for this application.
  */
 export interface AppRole {
   roleId: number
   roleName: string
-  roleType: string
+  roleType?: string
+  roleDescription?: string
+  shortName?: string
+  authority?: string
   domainCode: string
 }
 
-export interface AuthState {
-  user: User | null
-  token: string | null
+/**
+ * Intermediate login state after obtaining the skinny token when the user
+ * has multiple roles and must explicitly select one ([M6] / [M16]).
+ */
+export interface PendingLogin {
+  skinnyToken: string
+  refreshToken?: string
+  refreshExpiresIn?: number
+  trackingId?: number
+  appId?: number
+  appName?: string
+  appTitle?: string
+  roles: AppRole[]
 }
+
+/**
+ * Complete authenticated session backed by a fat token.
+ */
+export interface AuthSession {
+  token: string
+  refreshToken?: string
+  refreshExpiresIn?: number
+  skinnyToken?: string
+  skinnyRefreshToken?: string
+  skinnyRefreshExpiresIn?: number
+  trackingId?: number
+  appId?: number
+  appName?: string
+  appTitle?: string
+  roles: AppRole[]
+  activeRole: AppRole
+  profile: User
+}
+
+export type LoginOutcome =
+  | { kind: 'authorized'; session: AuthSession }
+  | { kind: 'needs-role'; pending: PendingLogin }
+  | { kind: 'no-roles' }
